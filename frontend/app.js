@@ -11,6 +11,21 @@ const HASH_TAB = { '#home':'home', '#buy':'buy', '#sell':'sell', '#dashboard':'s
 function safeGetStorage(k){try{return localStorage.getItem(k);}catch(e){return null;}}
 function safeSetStorage(k,v){try{localStorage.setItem(k,v);}catch(e){}}
 let API_URL = safeGetStorage('api_url') || (window.location.port === '8000' ? window.location.origin : 'http://localhost:8000');
+function getCustomApiUrl() {
+  const saved = safeGetStorage('api_url');
+  return saved && saved.trim() ? saved.trim().replace(/\/+$/, '') : null;
+}
+function isLocalMode() {
+  return !getCustomApiUrl();
+}
+async function apiFetch(path, options) {
+  const customUrl = getCustomApiUrl();
+  if (!customUrl && typeof window.localApiFetch === 'function') {
+    return window.localApiFetch(path, options);
+  }
+  const base = customUrl || API_URL;
+  return fetch(`${base}${path}`, options);
+}
 let cart = [], cartTotal = 0;
 let histData = { sales: [], purchases: [] };
 let histMode = 'all';
@@ -36,8 +51,13 @@ window.addEventListener('popstate', () => {
 //  OFFLINE DETECTION
 // ─────────────────────────────────────────
 async function checkOnline() {
+  if (isLocalMode()) {
+    const banner = get('offlineBanner');
+    if (banner) banner.classList.remove('show');
+    return true;
+  }
   try {
-    const r = await fetch(`${API_URL}/categories/`, { signal: AbortSignal.timeout(4000) });
+    const r = await apiFetch('/categories/', { signal: AbortSignal.timeout(4000) });
     if (r.ok) { get('offlineBanner').classList.remove('show'); return true; }
   } catch(e) {}
   get('offlineBanner').classList.add('show');
@@ -117,7 +137,7 @@ function switchTabInternal(tab) {
 // ─────────────────────────────────────────
 async function loadHomeData() {
   try {
-    const res  = await fetch(`${API_URL}/dashboard/today`, { signal: AbortSignal.timeout(5000) });
+    const res  = await apiFetch('/dashboard/today', isLocalMode() ? undefined : { signal: AbortSignal.timeout(5000) });
     const data = await res.json();
     const s    = data.sales_summary;
     get('topbarProfit').textContent  = fmt(s.total_profit);
@@ -133,14 +153,16 @@ async function loadHomeData() {
     get('offlineBanner').classList.remove('show');
     checkAlerts();
   } catch(e) {
-    get('topbarProfit').textContent = '📴';
-    get('offlineBanner').classList.add('show');
+    if (!isLocalMode()) {
+      get('topbarProfit').textContent = '📴';
+      get('offlineBanner').classList.add('show');
+    }
   }
 }
 
 async function checkAlerts() {
   try {
-    const res  = await fetch(`${API_URL}/dashboard/stock-alerts`);
+    const res  = await apiFetch('/dashboard/stock-alerts');
     const data = await res.json();
     const out  = data.alerts.out_of_stock.count;
     const low  = data.alerts.low_stock.count;
@@ -156,7 +178,7 @@ async function checkAlerts() {
 // ─────────────────────────────────────────
 async function loadCategories() {
   try {
-    const res  = await fetch(`${API_URL}/categories/`);
+    const res  = await apiFetch('/categories/');
     const data = await res.json();
     _categoryCache = data.categories || [];
     const sel  = get('buyCategory');
@@ -175,7 +197,7 @@ async function loadCategories() {
 
 async function loadCategoriesForSell() {
   try {
-    const res  = await fetch(`${API_URL}/categories/`);
+    const res  = await apiFetch('/categories/');
     const data = await res.json();
     _categoryCache = data.categories || [];
     const sel  = get('sellCategory');
@@ -273,11 +295,11 @@ async function recordPurchase() {
   if (!qty || qty <= 0)    { alert('Enter quantity'); return; }
   if (!total || total <= 0){ alert('Enter wholesale amount'); return; }
   try {
-    const res=await fetch(`${API_URL}/purchases/`,{method:'POST',headers:{'Content-Type':'application/json'},
+    const res=await apiFetch('/purchases/',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({category_id:parseInt(catId),quantity_bought:parseInt(qty),total_paid:parseFloat(total),supplier_name:supp||null})});
     const data=await res.json();
     if (res.ok) {
-      if (sp>0) await fetch(`${API_URL}/categories/${catId}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({selling_price:sp})});
+      if (sp>0) await apiFetch(`/categories/${catId}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({selling_price:sp})});
       const box=get('buySuccessBox');
       box.innerHTML=`✅ ${qty} pcs added! Cost/pc: ${fmt(data.purchase.cost_per_piece)} · New stock: ${data.stock_update.new_quantity}`;
       box.style.display='block';
@@ -504,7 +526,7 @@ async function saveSale() {
     let tp=0,tb=0;
     for (const item of cart) {
       const ia=item.price_per_piece*ratio;
-      const res=await fetch(`${API_URL}/sales/`,{method:'POST',headers:{'Content-Type':'application/json'},
+      const res=await apiFetch('/sales/',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({category_id:item.category_id,quantity_sold:item.quantity,original_price:item.price_per_piece,actual_price:parseFloat(ia.toFixed(2))})});
       const data=await res.json();
       if (res.ok){tp+=data.profit_summary.profit_made; tb+=data.profit_summary.bargain_loss;}
@@ -534,9 +556,11 @@ function resetSellScreen() {
 // ─────────────────────────────────────────
 //  CONFIRM DIALOG
 // ─────────────────────────────────────────
-function showConfirm(title, msg, callback) {
+function showConfirm(title, msg, callback, okLabel) {
   get('confirmTitle').textContent = title;
   get('confirmMsg').textContent   = msg;
+  const okBtn = get('confirmOkBtn');
+  if (okBtn) okBtn.textContent = okLabel || 'Remove';
   _confirmCallback = callback;
   get('confirmOverlay').classList.add('show');
 }
@@ -566,7 +590,7 @@ function showDashTab(tab, btn) {
 
 async function loadDashToday() {
   try {
-    const res=await fetch(`${API_URL}/dashboard/today`);
+    const res=await apiFetch('/dashboard/today');
     const data=await res.json(); const s=data.sales_summary;
     get('dRevenue').textContent=fmt(s.total_revenue);
     get('dProfit').textContent=fmt(s.total_profit);
@@ -578,7 +602,7 @@ async function loadDashToday() {
 // FIX #4: Month tab — use same date-range approach as history (reliable)
 async function loadDashMonth() {
   try {
-    const res=await fetch(`${API_URL}/dashboard/month`);
+    const res=await apiFetch('/dashboard/month');
     const data=await res.json(); const s=data.summary;
     get('mRevenue').textContent=fmt(s.total_revenue);
     get('mProfit').textContent=fmt(s.total_profit);
@@ -601,9 +625,9 @@ async function loadMonthSoldItems() {
 
     // Fetch history + today + categories all in parallel
     const [salesRes, catRes, todayRes] = await Promise.all([
-      fetch(`${API_URL}/sales/history?from_date=${from}&to_date=${to}`),
-      fetch(`${API_URL}/categories/`),
-      fetch(`${API_URL}/sales/?date=${to}`)
+      apiFetch(`/sales/history?from_date=${from}&to_date=${to}`),
+      apiFetch('/categories/'),
+      apiFetch(`/sales/?date=${to}`)
     ]);
     const salesData = await salesRes.json();
     const catData   = await catRes.json();
@@ -668,7 +692,7 @@ async function loadMonthSoldItems() {
 
 async function loadDashStock() {
   try {
-    const res=await fetch(`${API_URL}/dashboard/stock-alerts`);
+    const res=await apiFetch('/dashboard/stock-alerts');
     const data=await res.json(); const c=get('stockList');
     c.innerHTML='';
     const all=[
@@ -685,7 +709,7 @@ async function loadDashStock() {
 }
 async function loadDashTop() {
   try {
-    const res=await fetch(`${API_URL}/dashboard/top-categories`);
+    const res=await apiFetch('/dashboard/top-categories');
     const data=await res.json(); const c=get('topList'); c.innerHTML='';
     const cats=data.top_categories||[];
     if (!cats.length){ c.innerHTML='<div class="empty-state"><div class="es-icon">🏆</div><div class="es-title">No sales data yet</div></div>'; return; }
@@ -713,22 +737,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
 async function openDebugPanel() {
   const today = new Date().toISOString().split('T')[0];
-  let info = `📡 API: ${API_URL}\n📅 Today: ${today}\n\n`;
+  let info = `📡 Mode: ${isLocalMode() ? 'Local IndexedDB' : getCustomApiUrl()}\n📅 Today: ${today}\n\n`;
   try {
-    const r = await fetch(`${API_URL}/sales/?date=${today}`);
+    const r = await apiFetch(`/sales/?date=${today}`);
     const d = await r.json();
     const s = (d.sales||[])[0];
     info += `--- /sales/?date=today (first record) ---\n${JSON.stringify(s, null, 2)}\n\n`;
   } catch(e) { info += `sales error: ${e.message}\n\n`; }
   try {
-    const r = await fetch(`${API_URL}/categories/`);
+    const r = await apiFetch('/categories/');
     const d = await r.json();
     const c = (d.categories||[])[0];
     info += `--- /categories/ (first record) ---\n${JSON.stringify(c, null, 2)}\n\n`;
   } catch(e) { info += `categories error: ${e.message}\n\n`; }
   try {
     const from = new Date(new Date().setDate(new Date().getDate()-7)).toISOString().split('T')[0];
-    const r = await fetch(`${API_URL}/sales/history?from_date=${from}&to_date=${today}`);
+    const r = await apiFetch(`/sales/history?from_date=${from}&to_date=${today}`);
     const d = await r.json();
     const s = (d.sales||[])[0];
     info += `--- /sales/history (first record) ---\n${JSON.stringify(s, null, 2)}\n`;
@@ -778,9 +802,9 @@ async function loadHistory() {
     // FIX #1 #2 #3: fetch categories + history + today's sales in parallel
     const todayStr = new Date().toISOString().split('T')[0];
     const [histRes, catRes, todayRes] = await Promise.all([
-      fetch(`${API_URL}/sales/history?from_date=${from}&to_date=${to}`),
-      fetch(`${API_URL}/categories/`),
-      fetch(`${API_URL}/sales/?date=${todayStr}`)
+      apiFetch(`/sales/history?from_date=${from}&to_date=${to}`),
+      apiFetch('/categories/'),
+      apiFetch(`/sales/?date=${todayStr}`)
     ]);
     const data      = await histRes.json();
     const catData   = await catRes.json();
@@ -998,14 +1022,14 @@ async function saveCatMgmt(id) {
 
   try {
     // Update name + price
-    await fetch(`${API_URL}/categories/${id}`, {
+    await apiFetch(`/categories/${id}`, {
       method:'PUT', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ name: newName, selling_price: sellPrice })
     });
 
     // Add stock if qty given
     if (addQty > 0 && wholesale > 0) {
-      const r2 = await fetch(`${API_URL}/purchases/`, {
+      const r2 = await apiFetch('/purchases/', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ category_id:id, quantity_bought:addQty, total_paid:wholesale })
       });
@@ -1055,8 +1079,8 @@ async function showTodaySoldItems(dateStr) {
   try {
     // FIX #3: fetch categories alongside sales — bulletproof name resolution
     const [salesRes, catRes] = await Promise.all([
-      fetch(`${API_URL}/sales/?date=${date}`),
-      fetch(`${API_URL}/categories/`)
+      apiFetch(`/sales/?date=${date}`),
+      apiFetch('/categories/')
     ]);
     const salesData = await salesRes.json();
     const catData   = await catRes.json();
@@ -1064,7 +1088,7 @@ async function showTodaySoldItems(dateStr) {
     // Also try history endpoint in parallel to catch any sales the date endpoint misses
     let histSales = [];
     try {
-      const histRes  = await fetch(`${API_URL}/sales/history?from_date=${date}&to_date=${date}`);
+      const histRes  = await apiFetch(`/sales/history?from_date=${date}&to_date=${date}`);
       const histData = await histRes.json();
       histSales = histData.sales || [];
     } catch(e2) {}
@@ -1188,13 +1212,13 @@ async function createNewCategory() {
   if (!qty   || qty <= 0)   { alert('Enter quantity'); return; }
   if (!total || total <= 0) { alert('Enter wholesale amount'); return; }
   try {
-    const catRes = await fetch(`${API_URL}/categories/`, {
+    const catRes = await apiFetch('/categories/', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ name, selling_price: price })
     });
     const catData = await catRes.json();
     if (!catRes.ok) { alert('Error: ' + catData.detail); return; }
-    const purRes = await fetch(`${API_URL}/purchases/`, {
+    const purRes = await apiFetch('/purchases/', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({
         category_id: catData.category.id,
@@ -1225,7 +1249,7 @@ async function loadBuyEditList() {
   if (!c) return;
   c.innerHTML = '<div style="text-align:center;padding:16px;color:var(--text3)">Loading...</div>';
   try {
-    const res  = await fetch(`${API_URL}/categories/`);
+    const res  = await apiFetch('/categories/');
     const data = await res.json();
     const cats = data.categories || [];
     if (!cats.length) {
@@ -1303,13 +1327,13 @@ async function saveBuyEdit(id) {
   if (isNaN(sellPrice) || sellPrice < 0) { alert('Enter valid selling price'); return; }
   if (addQty > 0 && wholesale <= 0)      { alert('Enter wholesale amount for added stock'); return; }
   try {
-    const res = await fetch(`${API_URL}/categories/${id}`, {
+    const res = await apiFetch(`/categories/${id}`, {
       method: 'PUT', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ name: newName, selling_price: sellPrice })
     });
     if (!res.ok) { const d = await res.json(); alert('Error: ' + d.detail); return; }
     if (addQty > 0 && wholesale > 0) {
-      const purRes = await fetch(`${API_URL}/purchases/`, {
+      const purRes = await apiFetch('/purchases/', {
         method: 'POST', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({ category_id: id, quantity_bought: addQty, total_paid: wholesale })
       });
@@ -1424,5 +1448,97 @@ function handleBuySearchEnter(e) {
       get('buyCategorySearch').blur();
       break;
     }
+  }
+}
+
+// ─────────────────────────────────────────
+// BACKUP & RESTORE
+// ─────────────────────────────────────────
+async function exportBackup() {
+  try {
+    if (typeof window.exportShopBackup !== 'function') {
+      alert('Backup module not loaded');
+      return;
+    }
+    const backup = await window.exportShopBackup();
+    const jsonStr = JSON.stringify(backup, null, 2);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const filename = `shoptracker-backup-${dateStr}.json`;
+
+    const cap = window.Capacitor;
+    const isNative = cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform();
+    if (isNative && cap.Plugins && cap.Plugins.Filesystem && cap.Plugins.Share) {
+      const written = await cap.Plugins.Filesystem.writeFile({
+        path: filename,
+        data: jsonStr,
+        directory: 'CACHE',
+        encoding: 'utf8'
+      });
+      await cap.Plugins.Share.share({
+        title: 'ShopTracker Backup',
+        url: written.uri,
+        dialogTitle: 'Save or Share Backup'
+      });
+      showToast('✅ Backup exported!');
+      return;
+    }
+
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    if (typeof navigator !== 'undefined' && navigator.canShare && navigator.share) {
+      try {
+        const file = new File([blob], filename, { type: 'application/json' });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: 'ShopTracker Backup', files: [file] });
+          showToast('✅ Backup exported!');
+          return;
+        }
+      } catch (shareErr) {
+        if (shareErr && shareErr.name === 'AbortError') return;
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('✅ Backup exported!');
+  } catch (e) {
+    alert('Backup failed: ' + (e.message || e));
+  }
+}
+
+async function restoreBackup(file) {
+  if (!file) return;
+  try {
+    if (typeof window.importShopBackup !== 'function') {
+      alert('Backup module not loaded');
+      return;
+    }
+    const text = await file.text();
+    const jsonObj = JSON.parse(text);
+    if (!jsonObj || !jsonObj.data) {
+      alert('Invalid backup file format');
+      return;
+    }
+    showConfirm(
+      'Restore Backup?',
+      'This will replace all current categories, purchases, sales, and stock with the backup data. Continue?',
+      async () => {
+        try {
+          const counts = await window.importShopBackup(jsonObj);
+          await Promise.all([loadHomeData(), loadCategories()]);
+          showToast(`✅ Restored ${counts.categories} categories, ${counts.sales} sales!`);
+        } catch (err) {
+          alert('Restore failed: ' + (err.message || err));
+        }
+      },
+      'Restore'
+    );
+  } catch (e) {
+    alert('Could not read backup file: ' + (e.message || e));
   }
 }

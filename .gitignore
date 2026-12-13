@@ -24,3 +24,16 @@ Thumbs.db
 *.log
 .vercel
 .env*
+
+# Node / Capacitor
+node_modules/
+npm-debug.log*
+
+# Android build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/local.properties
+*.apk
+*.aab

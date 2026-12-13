@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>ShopTracker — SAN Industries</title>
+<meta name="theme-color" content="#0F4525">
+<link rel="manifest" href="manifest.json">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=1773809460">
@@ -102,6 +104,12 @@
       <div class="g-row"><span class="g-lbl">📉 Bargain Loss</span><span class="g-val orange" id="tcBargain">₹0</span></div>
       <div class="g-row" style="cursor:pointer" onclick="showTodaySoldItems()"><span class="g-lbl">📦 Items Sold</span><span class="g-val" id="tcItems">0</span><span style="font-size:10px;color:var(--text3);margin-left:6px">👆 tap</span></div>
     </div>
+  </div>
+
+  <div class="backup-bar">
+    <button class="btn btn-outline btn-sm" style="flex:1" onclick="exportBackup()">💾 Export Backup</button>
+    <button class="btn btn-outline btn-sm" style="flex:1" onclick="document.getElementById('restoreFileInput').click()">📥 Restore Backup</button>
+    <input type="file" id="restoreFileInput" accept=".json,application/json" style="display:none" onchange="if(this.files[0]){restoreBackup(this.files[0]);this.value='';}">
   </div>
 </div>
 
@@ -492,6 +500,12 @@
   </div>
 </div>
 
+<script src="local-db.js"></script>
 <script src="app.js?v=1773809460"></script>
+<script>
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+</script>
 </body>
 </html>

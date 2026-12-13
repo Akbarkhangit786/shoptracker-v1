@@ -1,0 +1,13 @@
+{
+  "name": "ShopTracker",
+  "short_name": "ShopTracker",
+  "description": "Simple shop management for small retail shops",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0F4525",
+  "theme_color": "#0F4525",
+  "icons": [],
+  "categories": ["business", "finance", "productivity"],
+  "lang": "en-IN"
+}

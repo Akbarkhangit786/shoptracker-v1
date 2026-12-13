@@ -652,3 +652,10 @@ select.form-input { cursor:pointer; }
   width: 100%;
   box-shadow: var(--shadow-sm);
 }
+
+/* ── BACKUP BAR ── */
+.backup-bar {
+  display: flex;
+  gap: 10px;
+  margin: 0 16px 16px;
+}
