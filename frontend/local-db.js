@@ -5,8 +5,8 @@
   'use strict';
 
   const DB_NAME = 'shoptracker_db';
-  const DB_VERSION = 1;
-  const STORES = ['categories', 'purchases', 'sales', 'stock'];
+  const DB_VERSION = 2;
+  const STORES = ['categories', 'purchases', 'sales', 'stock', 'orders'];
 
   let _dbPromise = null;
 
@@ -81,6 +81,12 @@
         if (!db.objectStoreNames.contains('stock')) {
           const s = db.createObjectStore('stock', { keyPath: 'id', autoIncrement: true });
           s.createIndex('category_id', 'category_id', { unique: true });
+          s.createIndex('uuid', 'uuid', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('orders')) {
+          const s = db.createObjectStore('orders', { keyPath: 'id', autoIncrement: true });
+          s.createIndex('order_date', 'order_date', { unique: false });
+          s.createIndex('udhaar_status', 'udhaar_status', { unique: false });
           s.createIndex('uuid', 'uuid', { unique: false });
         }
       };
@@ -409,6 +415,217 @@
     };
   }
 
+  // ── Order & Udhaar Helpers ──────────────────────────────────
+  function computeNextOrderNumber(orders, dateStr) {
+    let maxNum = 0;
+    for (const o of orders) {
+      if (o.order_date === dateStr && (o.order_number || 0) > maxNum) {
+        maxNum = o.order_number;
+      }
+    }
+    return maxNum + 1;
+  }
+
+  async function handleGetNextOrderNumber() {
+    const today = istTodayStr();
+    const orders = await getAll('orders');
+    return { order_number: computeNextOrderNumber(orders, today), date: today };
+  }
+
+  async function handleCreateOrder(body) {
+    const items = body && Array.isArray(body.items) ? body.items : [];
+    if (!items.length) throw new HttpError(400, 'Order must contain at least one item');
+
+    const actualTotal = Number(body.actual_total);
+    if (!actualTotal || actualTotal <= 0) throw new HttpError(400, 'Actual total must be greater than 0');
+
+    const paymentMethod = ['cash', 'upi', 'udhaar'].includes(body.payment_method)
+      ? body.payment_method
+      : 'cash';
+    const customerName = body.customer_name != null ? String(body.customer_name).trim() || null : null;
+
+    const db = await openDB();
+    const tx = db.transaction(['categories', 'sales', 'stock', 'orders'], 'readwrite');
+    const catStore = tx.objectStore('categories');
+    const saleStore = tx.objectStore('sales');
+    const stockStore = tx.objectStore('stock');
+    const orderStore = tx.objectStore('orders');
+
+    const [allCats, allStocks, allOrders] = await Promise.all([
+      reqToPromise(catStore.getAll()),
+      reqToPromise(stockStore.getAll()),
+      reqToPromise(orderStore.getAll())
+    ]);
+
+    const catMap = new Map(allCats.map((c) => [Number(c.id), c]));
+    const stockByCat = new Map(allStocks.map((s) => [Number(s.category_id), { ...s }]));
+
+    let askingTotal = 0;
+    const preparedItems = [];
+    for (const raw of items) {
+      const catId = Number(raw.category_id);
+      const qtySold = parseInt(raw.quantity_sold, 10);
+      const originalPrice = Number(raw.original_price);
+      const actualPrice = Number(raw.actual_price != null ? raw.actual_price : raw.original_price);
+
+      const cat = catMap.get(catId);
+      if (!cat) throw new HttpError(404, `Category ${catId} not found`);
+      if (!qtySold || qtySold <= 0) throw new HttpError(400, 'Quantity sold must be greater than 0');
+      if (!originalPrice || originalPrice <= 0) throw new HttpError(400, 'Original price must be greater than 0');
+      if (!actualPrice || actualPrice <= 0) throw new HttpError(400, 'Actual price must be greater than 0');
+
+      const st = stockByCat.get(catId);
+      if (!st) throw new HttpError(404, `No stock found for ${cat.name}. Record a purchase first.`);
+      if (st.quantity < qtySold) {
+        throw new HttpError(400, `Not enough stock for ${cat.name}. Available: ${st.quantity} pieces only`);
+      }
+
+      st.quantity -= qtySold;
+      askingTotal += originalPrice * qtySold;
+      preparedItems.push({ cat, st, catId, qtySold, originalPrice, actualPrice });
+    }
+
+    const now = istNowISO();
+    const today = istTodayStr();
+    const orderNumber = computeNextOrderNumber(allOrders, today);
+    const finalAmount = round2(actualTotal);
+
+    let totalCost = 0;
+    let itemCount = 0;
+    for (const p of preparedItems) {
+      totalCost += p.st.avg_cost * p.qtySold;
+      itemCount += p.qtySold;
+    }
+
+    const totalProfit = round2(finalAmount - totalCost);
+    const bargainLoss = round2(askingTotal - finalAmount);
+    const isUdhaar = paymentMethod === 'udhaar';
+
+    const newOrder = {
+      uuid: genUuid(),
+      order_number: orderNumber,
+      order_date: today,
+      created_at: now,
+      updated_at: now,
+      payment_method: paymentMethod,
+      udhaar_status: isUdhaar ? 'unpaid' : 'paid',
+      customer_name: customerName,
+      asking_total: round2(askingTotal),
+      final_amount: finalAmount,
+      paid_amount: isUdhaar ? 0 : finalAmount,
+      payments: isUdhaar ? [] : [{ amount: finalAmount, method: paymentMethod, paid_at: now }],
+      total_cost: round2(totalCost),
+      total_profit: totalProfit,
+      bargain_loss: bargainLoss,
+      item_count: itemCount
+    };
+
+    const orderId = await reqToPromise(orderStore.add(newOrder));
+    const createdSales = [];
+
+    for (const p of preparedItems) {
+      const itemProfit = (p.actualPrice - p.st.avg_cost) * p.qtySold;
+      const itemBargain = (p.originalPrice - p.actualPrice) * p.qtySold;
+      const saleRec = {
+        order_id: orderId,
+        order_number: orderNumber,
+        category_id: p.catId,
+        quantity_sold: p.qtySold,
+        original_price: p.originalPrice,
+        actual_price: p.actualPrice,
+        cost_per_piece: p.st.avg_cost,
+        profit: itemProfit,
+        bargain_loss: itemBargain,
+        sale_datetime: now,
+        uuid: genUuid(),
+        updated_at: now
+      };
+      const saleId = await reqToPromise(saleStore.add(saleRec));
+      createdSales.push({
+        id: saleId,
+        order_id: orderId,
+        order_number: orderNumber,
+        category_id: p.catId,
+        category_name: p.cat.name,
+        quantity_sold: p.qtySold,
+        original_price: p.originalPrice,
+        actual_price: p.actualPrice,
+        cost_per_piece: round2(p.st.avg_cost),
+        profit: round2(itemProfit),
+        bargain_loss: round2(itemBargain),
+        sale_datetime: now
+      });
+    }
+
+    for (const st of stockByCat.values()) {
+      st.last_updated = now;
+      st.updated_at = now;
+      await reqToPromise(stockStore.put(st));
+    }
+
+    await txDone(tx);
+
+    return {
+      message: 'Order recorded successfully',
+      order: { ...newOrder, id: orderId },
+      sales: createdSales,
+      profit_summary: {
+        profit_made: totalProfit,
+        bargain_loss: bargainLoss
+      }
+    };
+  }
+
+  async function handleCollectUdhaar(orderIdParam, body) {
+    const orderId = Number(orderIdParam);
+    const amount = round2(body && body.amount);
+    const method = body && (body.method === 'upi' ? 'upi' : 'cash');
+
+    if (!amount || amount <= 0) throw new HttpError(400, 'Collection amount must be greater than 0');
+
+    const db = await openDB();
+    const tx = db.transaction('orders', 'readwrite');
+    const store = tx.objectStore('orders');
+    const order = await reqToPromise(store.get(orderId));
+    if (!order) throw new HttpError(404, `Order ${orderId} not found`);
+    if (order.udhaar_status === 'paid') throw new HttpError(400, 'Order is already fully paid');
+
+    const remaining = round2(order.final_amount - (order.paid_amount || 0));
+    if (amount > remaining + 0.01) {
+      throw new HttpError(400, `Amount exceeds remaining due (₹${remaining})`);
+    }
+
+    const now = istNowISO();
+    const nextPaid = round2((order.paid_amount || 0) + amount);
+    const payments = Array.isArray(order.payments) ? [...order.payments] : [];
+    payments.push({ amount, method, paid_at: now });
+
+    order.payments = payments;
+    if (nextPaid >= order.final_amount - 0.01) {
+      order.paid_amount = order.final_amount;
+      order.udhaar_status = 'paid';
+    } else {
+      order.paid_amount = nextPaid;
+    }
+    order.updated_at = now;
+
+    await reqToPromise(store.put(order));
+    await txDone(tx);
+
+    return { message: 'Payment collected', order };
+  }
+
+  async function handleGetUdhaarOrders() {
+    const orders = await getAll('orders');
+    const unpaid = orders
+      .filter((o) => o.udhaar_status === 'unpaid')
+      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+    const totalPending = round2(
+      unpaid.reduce((sum, o) => sum + Math.max(0, (o.final_amount || 0) - (o.paid_amount || 0)), 0)
+    );
+    return { orders: unpaid, total_pending_udhaar: totalPending };
+  }
+
   async function handleGetSalesByDate(dateParam) {
     const target = isValidDateStr(dateParam) ? dateParam : istTodayStr();
     const start = `${target}T00:00:00`;
@@ -450,10 +667,11 @@
     const start = `${fromDate}T00:00:00`;
     const end = `${toDate}T23:59:59.999999`;
 
-    const [sales, purchases, categories] = await Promise.all([
+    const [sales, purchases, categories, orders] = await Promise.all([
       getAll('sales'),
       getAll('purchases'),
-      getAll('categories')
+      getAll('categories'),
+      getAll('orders')
     ]);
     const catMap = new Map(categories.map((c) => [Number(c.id), c.name]));
 
@@ -465,8 +683,14 @@
       .filter((p) => p.purchase_date >= start && p.purchase_date <= end)
       .sort((a, b) => (b.purchase_date || '').localeCompare(a.purchase_date || ''));
 
+    const filteredOrders = orders
+      .filter((o) => o.created_at >= start && o.created_at <= end)
+      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+
     const saleResult = filteredSales.map((s) => ({
       id: s.id,
+      order_id: s.order_id || null,
+      order_number: s.order_number || null,
       category_id: s.category_id,
       category_name: catMap.get(Number(s.category_id)) || 'Unknown',
       quantity_sold: s.quantity_sold,
@@ -492,6 +716,7 @@
     return {
       from_date: fromDate,
       to_date: toDate,
+      orders: filteredOrders,
       sales: saleResult,
       purchases: purResult,
       summary: {
@@ -508,7 +733,31 @@
     const today = istTodayStr();
     const start = `${today}T00:00:00`;
     const end = `${today}T23:59:59.999999`;
-    const sales = (await getAll('sales')).filter((s) => s.sale_datetime >= start && s.sale_datetime <= end);
+    const [allSales, allOrders] = await Promise.all([getAll('sales'), getAll('orders')]);
+    const sales = allSales.filter((s) => s.sale_datetime >= start && s.sale_datetime <= end);
+
+    let cashCollectedToday = 0;
+    let upiCollectedToday = 0;
+    let udhaarGivenToday = 0;
+    let udhaarCollectedToday = 0;
+    let totalPendingUdhaar = 0;
+
+    for (const o of allOrders) {
+      if (o.order_date === today && o.payment_method === 'udhaar') {
+        udhaarGivenToday += o.final_amount || 0;
+      }
+      if (o.udhaar_status === 'unpaid') {
+        totalPendingUdhaar += Math.max(0, (o.final_amount || 0) - (o.paid_amount || 0));
+      }
+      const payments = Array.isArray(o.payments) ? o.payments : [];
+      for (const p of payments) {
+        if ((p.paid_at || '').slice(0, 10) === today) {
+          if (p.method === 'cash') cashCollectedToday += p.amount || 0;
+          if (p.method === 'upi') upiCollectedToday += p.amount || 0;
+          if (o.payment_method === 'udhaar') udhaarCollectedToday += p.amount || 0;
+        }
+      }
+    }
 
     return {
       date: today,
@@ -517,7 +766,12 @@
         total_profit: round2(sales.reduce((sum, s) => sum + s.profit, 0)),
         total_bargain_loss: round2(sales.reduce((sum, s) => sum + s.bargain_loss, 0)),
         total_items_sold: sales.reduce((sum, s) => sum + s.quantity_sold, 0),
-        total_sales_count: sales.length
+        total_sales_count: sales.length,
+        cash_collected_today: round2(cashCollectedToday),
+        upi_collected_today: round2(upiCollectedToday),
+        udhaar_given_today: round2(udhaarGivenToday),
+        udhaar_collected_today: round2(udhaarCollectedToday),
+        total_pending_udhaar: round2(totalPendingUdhaar)
       }
     };
   }
@@ -635,6 +889,21 @@
         if (method === 'POST') return jsonResponse(await handleCreatePurchase(body));
       }
 
+      // Orders
+      if (pathname === '/orders/next-number' && method === 'GET') {
+        return jsonResponse(await handleGetNextOrderNumber());
+      }
+      if (pathname === '/orders/udhaar' && method === 'GET') {
+        return jsonResponse(await handleGetUdhaarOrders());
+      }
+      const collectMatch = pathname.match(/^\/orders\/(\d+)\/collect\/?$/);
+      if (collectMatch && method === 'POST') {
+        return jsonResponse(await handleCollectUdhaar(collectMatch[1], body));
+      }
+      if ((pathname === '/orders/' || pathname === '/orders') && method === 'POST') {
+        return jsonResponse(await handleCreateOrder(body));
+      }
+
       // Sales
       if (pathname === '/sales/history') {
         if (method === 'GET') {
@@ -671,12 +940,12 @@
 
   // ── Backup & Restore ────────────────────────────────────────
   async function exportShopBackup() {
-    const [categories, purchases, sales, stock] = await Promise.all(STORES.map(getAll));
+    const [categories, purchases, sales, stock, orders] = await Promise.all(STORES.map(getAll));
     return {
-      app: 'ShopTracker',
-      version: 1,
+      app: 'Modern Disposables APP',
+      version: 2,
       exported_at: istNowISO(),
-      data: { categories, purchases, sales, stock }
+      data: { categories, purchases, sales, stock, orders }
     };
   }
 
@@ -685,7 +954,8 @@
       throw new Error('Invalid backup file format');
     }
     const data = jsonObj.data;
-    for (const storeName of STORES) {
+    const requiredStores = ['categories', 'purchases', 'sales', 'stock'];
+    for (const storeName of requiredStores) {
       if (!Array.isArray(data[storeName])) {
         throw new Error(`Invalid backup: missing "${storeName}" array`);
       }
@@ -699,7 +969,7 @@
     for (const storeName of STORES) {
       const store = tx.objectStore(storeName);
       await reqToPromise(store.clear());
-      const records = data[storeName];
+      const records = Array.isArray(data[storeName]) ? data[storeName] : [];
       for (const rec of records) {
         const copy = { ...rec };
         if (!copy.uuid) copy.uuid = genUuid();

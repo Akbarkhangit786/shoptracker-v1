@@ -27,8 +27,30 @@ async function apiFetch(path, options) {
   return fetch(`${base}${path}`, options);
 }
 let cart = [], cartTotal = 0;
-let histData = { sales: [], purchases: [] };
+let histData = { orders: [], sales: [], purchases: [] };
 let histMode = 'all';
+let _paymentMode = 'cash';
+let _collectOrderId = null;
+let _collectMethod = 'cash';
+let _udhaarOrdersCache = [];
+const DRAFT_CART_KEY = 'shop_draft_cart';
+function saveCartDraft() {
+  try {
+    if (cart.length > 0) localStorage.setItem(DRAFT_CART_KEY, JSON.stringify(cart));
+    else localStorage.removeItem(DRAFT_CART_KEY);
+  } catch(e) {}
+}
+function loadCartDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_CART_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      cart = parsed;
+      cartTotal = cart.reduce((s, i) => s + (Number(i.item_total) || 0), 0);
+    }
+  } catch(e) {}
+}
 let _confirmCallback = null;
 let _editCartIndex = -1;
 let _categoryCache = []; // FIX #3: cache categories for name lookup
@@ -119,7 +141,12 @@ function switchTabInternal(tab) {
   window.scrollTo(0,0);
 
   if (tab==='home')    loadHomeData();
-  if (tab==='sell')    { resetSellScreen(); loadCategoriesForSell(); }
+  if (tab==='sell')    {
+    if (cart.length === 0) loadCartDraft();
+    renderCart();
+    loadCategoriesForSell();
+    loadNextOrderNumber();
+  }
   if (tab==='buy')     { loadCategories(); }
   if (tab==='history') initHistoryTab();
   if (tab==='see')  {
@@ -150,6 +177,8 @@ async function loadHomeData() {
     get('tcProfit').textContent      = fmt(s.total_profit);
     get('tcBargain').textContent     = fmt(s.total_bargain_loss);
     get('tcItems').textContent       = s.total_items_sold||0;
+    if (get('tcCashUpi')) get('tcCashUpi').textContent = `${fmt(s.cash_collected_today||0)} / ${fmt(s.upi_collected_today||0)}`;
+    if (get('tcPendingUdhaar')) get('tcPendingUdhaar').textContent = fmt(s.total_pending_udhaar||0);
     get('offlineBanner').classList.remove('show');
     checkAlerts();
   } catch(e) {
@@ -394,6 +423,7 @@ function addToCart(action) {
     cart.push(item); cartTotal+=item.item_total;
   }
   renderCart();
+  saveCartDraft();
   ['sellCategory','sellQty','sellPrice'].forEach(id=>get(id).value='');
   get('stockPillRow').style.display='none';
   get('sellPriceSection').style.display='none';
@@ -411,7 +441,7 @@ function removeFromCart(i) {
     'Remove Item?',
     `Remove "${item.category_name}" (${item.quantity} pcs × ${fmt(item.price_per_piece)}) from cart?`,
     () => {
-      cartTotal-=cart[i].item_total; cart.splice(i,1); renderCart(); loadCategoriesForSell();
+      cartTotal-=cart[i].item_total; cart.splice(i,1); saveCartDraft(); renderCart(); loadCategoriesForSell();
       if (cart.length===0) {
         removeClass('finalSection','show');
         get('sellFormArea').style.display='block';
@@ -465,6 +495,7 @@ function saveEditCart() {
   cartTotal += item.item_total;
 
   renderCart();
+  saveCartDraft();
   loadCategoriesForSell();
 
   // If final section is open, update it
@@ -517,30 +548,77 @@ function calcFinalProfit() {
   get('ppProfit').className='pp-val '+(profit<0?'red':'green');
   get('ppBargain').textContent=bargain>0?fmt(bargain.toFixed(2)):'₹0 (no bargain)';
 }
+async function loadNextOrderNumber() {
+  const badge = get('sellOrderBadge');
+  if (!badge) return;
+  try {
+    const res = await apiFetch('/orders/next-number');
+    const data = await res.json();
+    if (res.ok && data.order_number) {
+      badge.textContent = `Order #${data.order_number} · Today`;
+    }
+  } catch(e) {}
+}
+
+function setPaymentMode(mode, btn) {
+  _paymentMode = mode;
+  document.querySelectorAll('#payModeBar .pay-mode-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  const wrap = get('udhaarCustomerWrap');
+  if (wrap) wrap.style.display = mode === 'udhaar' ? 'block' : 'none';
+}
+
 async function saveSale() {
   if (cart.length===0){alert('No items in cart');return;}
   const actual=parseFloat(get('finalActualAmt').value);
   if (!actual||actual<=0){alert('Enter amount received');return;}
   const ratio=actual/cartTotal;
   try {
-    let tp=0,tb=0;
-    for (const item of cart) {
-      const ia=item.price_per_piece*ratio;
-      const res=await apiFetch('/sales/',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({category_id:item.category_id,quantity_sold:item.quantity,original_price:item.price_per_piece,actual_price:parseFloat(ia.toFixed(2))})});
-      const data=await res.json();
-      if (res.ok){tp+=data.profit_summary.profit_made; tb+=data.profit_summary.bargain_loss;}
+    const items = cart.map(item => ({
+      category_id: item.category_id,
+      quantity_sold: item.quantity,
+      original_price: item.price_per_piece,
+      actual_price: parseFloat((item.price_per_piece * ratio).toFixed(2))
+    }));
+    const custName = _paymentMode === 'udhaar' ? ((get('udhaarCustomerName')?.value || '').trim() || null) : null;
+    const res = await apiFetch('/orders/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items,
+        actual_total: actual,
+        payment_method: _paymentMode,
+        customer_name: custName
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert('Error: ' + (data.detail || 'Could not save order'));
+      return;
     }
-    get('sellSuccessBox').innerHTML=`✅ Sale saved! Profit: ${fmt(tp.toFixed(2))} | Bargain: ${fmt(tb.toFixed(2))}`;
-    get('sellSuccessBox').style.display='block';
-    showToast(`✅ Sale saved! Profit: ${fmt(tp.toFixed(2))}`);
-    resetSellScreen(); loadHomeData();
+    const tp = data.profit_summary?.profit_made || 0;
+    const tb = data.profit_summary?.bargain_loss || 0;
+    const ordNum = data.order?.order_number || '';
+    const modeNote = _paymentMode === 'udhaar' ? ' (Udhaar)' : '';
+    get('sellSuccessBox').innerHTML = `✅ Order #${ordNum} saved${modeNote}! Profit: ${fmt(tp)} | Bargain: ${fmt(tb)}`;
+    get('sellSuccessBox').style.display = 'block';
+    showToast(`✅ Order #${ordNum} saved! Profit: ${fmt(tp)}`);
+    resetSellScreen(true);
+    loadHomeData();
+    loadNextOrderNumber();
     setTimeout(()=>{get('sellSuccessBox').style.display='none';},5000);
   } catch(e){ alert('Cannot connect'); }
 }
-function resetSellScreen() {
+function resetSellScreen(clearDraft = true) {
   cart=[]; cartTotal=0;
-  ['sellCategory','sellQty','sellPrice','finalActualAmt'].forEach(id=>{get(id).value='';});
+  if (clearDraft) saveCartDraft();
+  _paymentMode = 'cash';
+  document.querySelectorAll('#payModeBar .pay-mode-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.mode === 'cash');
+  });
+  if (get('udhaarCustomerWrap')) get('udhaarCustomerWrap').style.display = 'none';
+  if (get('udhaarCustomerName')) get('udhaarCustomerName').value = '';
+  ['sellCategory','sellQty','sellPrice','finalActualAmt'].forEach(id=>{if(get(id))get(id).value='';});
   get('cartItems').innerHTML=''; get('cartSection').classList.remove('show');
   get('stockPillRow').style.display='none';
   get('sellPriceSection').style.display='none';
@@ -596,6 +674,9 @@ async function loadDashToday() {
     get('dProfit').textContent=fmt(s.total_profit);
     get('dBargain').textContent=fmt(s.total_bargain_loss);
     get('dItems').textContent=s.total_items_sold||0;
+    if (get('dCash')) get('dCash').textContent=fmt(s.cash_collected_today||0);
+    if (get('dUpi')) get('dUpi').textContent=fmt(s.upi_collected_today||0);
+    if (get('dPendingUdhaar')) get('dPendingUdhaar').textContent=fmt(s.total_pending_udhaar||0);
   } catch(e){}
 }
 
@@ -827,8 +908,13 @@ async function loadHistory() {
     const purchases = (data.purchases||[]).map(p=>({
       ...p, category_name: resolveCatName(p, catNameMap)
     }));
-    histData = { sales: allSales, purchases };
-    renderHistoryDays();
+    const orders = data.orders || [];
+    histData = { orders, sales: allSales, purchases };
+    if (histMode === 'udhaar') {
+      await loadUdhaarList();
+    } else {
+      renderHistoryDays();
+    }
   } catch(e) {
     c.innerHTML = '<div class="hist-empty"><div class="es-icon">📋</div><div class="es-title">Could not load history</div></div>';
   }
@@ -836,8 +922,16 @@ async function loadHistory() {
 function showHistType(mode, btn) {
   histMode = mode;
   document.querySelectorAll('.htype-btn').forEach(b=>b.classList.remove('active'));
-  btn.classList.add('active');
-  renderHistoryDays();
+  if (btn) btn.classList.add('active');
+  if (mode === 'udhaar') loadUdhaarList();
+  else renderHistoryDays();
+}
+function goToUdhaar() {
+  histMode = 'udhaar';
+  switchTab('history');
+  const btn = get('htype-udhaar');
+  document.querySelectorAll('.htype-btn').forEach(b=>b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
 }
 // ── safe helper: extract YYYY-MM-DD from any date string or object
 function safeDateKey(raw) {
@@ -913,8 +1007,20 @@ function renderHistoryDays() {
     const hasBuys  = day.purchases.length > 0;
     const profitColor = profit > 0 ? 'var(--green)' : profit < 0 ? 'var(--danger)' : 'var(--text3)';
 
-    // Sale rows — with safe time, dynamic profit colour
-    const soldRows = day.sales.map(s => {
+    const orderMap = {};
+    (histData.orders || []).forEach(o => { orderMap[o.id] = o; });
+    const groupedByOrder = {};
+    const standaloneSales = [];
+    day.sales.forEach(s => {
+      if (s.order_id && orderMap[s.order_id]) {
+        if (!groupedByOrder[s.order_id]) groupedByOrder[s.order_id] = [];
+        groupedByOrder[s.order_id].push(s);
+      } else {
+        standaloneSales.push(s);
+      }
+    });
+
+    const renderSaleItemRow = (s) => {
       const total        = (s.actual_price||0) * (s.quantity_sold||0);
       const perPiece     = s.actual_price||0;
       const orig         = s.original_price||0;
@@ -937,7 +1043,45 @@ function renderHistoryDays() {
             ${p != null ? `<div class="hsr-profit" style="color:${pColor}">${p>=0?'+':''}${fmt(p)} profit</div>` : ''}
           </div>
         </div>`;
-    }).join('');
+    };
+
+    const orderCardsHtml = Object.keys(groupedByOrder)
+      .map(oid => ({ order: orderMap[oid], items: groupedByOrder[oid] }))
+      .sort((a, b) => (b.order.created_at || '').localeCompare(a.order.created_at || ''))
+      .map(({ order, items: oItems }) => {
+        const payIcon = order.payment_method === 'upi' ? '📱 UPI' : order.payment_method === 'udhaar' ? '📝 Udhaar' : '💵 Cash';
+        const oTime = safeTimeStr(order.created_at);
+        const isUnpaid = order.udhaar_status === 'unpaid';
+        const due = Math.max(0, (order.final_amount || 0) - (order.paid_amount || 0));
+        const bodyId = `ord-body-${order.id}`;
+        const itemsHtml = oItems.map(renderSaleItemRow).join('');
+        return `
+          <div class="order-card">
+            <div class="order-card-head" onclick="toggleOrderCard('${bodyId}')">
+              <div style="flex:1">
+                <div class="order-card-title">Order #${order.order_number} · ${oTime} · ${payIcon}</div>
+                <div class="order-card-sub">
+                  ${order.item_count} item${order.item_count!==1?'s':''} · ${fmt(order.final_amount)}
+                  ${order.customer_name ? ` · 👤 ${order.customer_name}` : ''}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px">
+                ${isUnpaid ? `<span class="udhaar-badge">UDHAAR · ${fmt(due)} due</span><button class="collect-btn" onclick="event.stopPropagation();openCollectUdhaar(${order.id})">Collect</button>` : ''}
+                <span style="font-size:11px;color:var(--text3)">▼</span>
+              </div>
+            </div>
+            <div class="order-card-body" id="${bodyId}">
+              ${itemsHtml}
+              <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text2);padding-top:6px;border-top:1px dashed var(--border);margin-top:4px">
+                <span>Profit: <strong style="color:var(--green)">${fmt(order.total_profit)}</strong></span>
+                <span>Bargain: <strong style="color:var(--orange)">${fmt(order.bargain_loss)}</strong></span>
+                <span>Paid: <strong>${fmt(order.paid_amount||0)}</strong></span>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
+
+    const soldRows = orderCardsHtml + standaloneSales.map(renderSaleItemRow).join('');
 
     const buyRows = day.purchases.map(p => `
       <div class="hist-buy-row">
@@ -987,6 +1131,102 @@ function renderHistoryDays() {
 function toggleDayDetail(id) {
   const el=get(id); const chev=get('chev-'+id);
   el.classList.toggle('show'); chev.classList.toggle('open');
+}
+
+function toggleOrderCard(id) {
+  const el = get(id);
+  if (el) el.classList.toggle('show');
+}
+
+async function loadUdhaarList() {
+  const c = get('histList');
+  if (!c) return;
+  c.innerHTML = '<div class="hist-loading">Loading pending Udhaar...</div>';
+  try {
+    const res = await apiFetch('/orders/udhaar');
+    const data = await res.json();
+    const orders = data.orders || [];
+    _udhaarOrdersCache = orders;
+    if (!orders.length) {
+      c.innerHTML = '<div style="padding:40px 20px;text-align:center;color:var(--text3)"><div style="font-size:40px;margin-bottom:8px">✅</div><div style="font-size:14px;font-weight:600;color:var(--text2)">No pending Udhaar</div><div style="font-size:12px;margin-top:4px">All credit orders are settled</div></div>';
+      return;
+    }
+    let html = `<div style="margin:0 16px 12px;padding:10px 14px;background:var(--orange-lite);border:1px solid rgba(255,107,53,0.25);border-radius:var(--r-sm);display:flex;justify-content:space-between;align-items:center">
+      <span style="font-size:12px;font-weight:700;color:var(--text2)">📝 Total Pending Udhaar</span>
+      <span style="font-size:16px;font-weight:800;color:var(--orange)">${fmt(data.total_pending_udhaar || 0)}</span>
+    </div><div style="padding:0 16px">`;
+    orders.forEach(o => {
+      const due = Math.max(0, (o.final_amount || 0) - (o.paid_amount || 0));
+      const dt = o.order_date ? new Date(o.order_date + 'T00:00:00').toLocaleDateString('en-IN', { day:'numeric', month:'short' }) : '';
+      const tm = safeTimeStr(o.created_at);
+      html += `
+        <div class="order-card">
+          <div class="order-card-head">
+            <div style="flex:1">
+              <div class="order-card-title">Order #${o.order_number} · ${dt} ${tm}</div>
+              <div class="order-card-sub">
+                ${o.customer_name ? `👤 ${o.customer_name} · ` : ''}Total ${fmt(o.final_amount)} · Paid ${fmt(o.paid_amount || 0)}
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="udhaar-badge">${fmt(due)} due</span>
+              <button class="collect-btn" onclick="openCollectUdhaar(${o.id})">Collect</button>
+            </div>
+          </div>
+        </div>`;
+    });
+    html += '</div>';
+    c.innerHTML = html;
+  } catch(e) {
+    c.innerHTML = '<div class="hist-empty"><div class="es-icon">⚠️</div><div class="es-title">Could not load Udhaar</div></div>';
+  }
+}
+
+function openCollectUdhaar(orderId) {
+  const order = (_udhaarOrdersCache || []).find(o => o.id === orderId)
+    || (histData.orders || []).find(o => o.id === orderId);
+  if (!order) return;
+  _collectOrderId = orderId;
+  _collectMethod = 'cash';
+  const due = Math.max(0, (order.final_amount || 0) - (order.paid_amount || 0));
+  get('collectUdhaarTitle').textContent = `📝 Collect · Order #${order.order_number}`;
+  get('collectUdhaarSub').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}Remaining due: ${fmt(due)}`;
+  get('collectAmtInput').value = due;
+  document.querySelectorAll('#collectMethodBar .pay-mode-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.method === 'cash');
+  });
+  get('collectUdhaarOverlay').classList.add('show');
+}
+
+function setCollectMethod(method, btn) {
+  _collectMethod = method;
+  document.querySelectorAll('#collectMethodBar .pay-mode-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+
+function closeCollectUdhaar() {
+  get('collectUdhaarOverlay').classList.remove('show');
+  _collectOrderId = null;
+}
+
+async function submitCollectUdhaar() {
+  if (!_collectOrderId) return;
+  const amt = parseFloat(get('collectAmtInput').value);
+  if (!amt || amt <= 0) { alert('Enter valid amount'); return; }
+  try {
+    const res = await apiFetch(`/orders/${_collectOrderId}/collect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amount: amt, method: _collectMethod })
+    });
+    const data = await res.json();
+    if (!res.ok) { alert('Error: ' + (data.detail || 'Failed')); return; }
+    closeCollectUdhaar();
+    showToast(`✅ Collected ${fmt(amt)} (${_collectMethod.toUpperCase()})`);
+    await Promise.all([loadHomeData(), loadHistory()]);
+  } catch(e) {
+    alert('Could not collect payment');
+  }
 }
 
 

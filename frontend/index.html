@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-<title>ShopTracker — SAN Industries</title>
+<title>Modern Disposables APP — SAN Industries</title>
 <meta name="theme-color" content="#0F4525">
 <link rel="manifest" href="manifest.json">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -34,7 +34,7 @@
       <rect x="35" y="25" width="5" height="18" rx="2" fill="url(#barG)"/>
     </svg>
     <div class="logo-wordmark">
-      <span class="w1">ShopTracker</span>
+      <span class="w1">Modern Disposables APP</span>
     </div>
   </div>
   <div class="topbar-profit" onclick="showTodaySoldItems()">
@@ -103,6 +103,8 @@
       <div class="g-row"><span class="g-lbl">📈 Profit</span><span class="g-val green" id="tcProfit">₹0</span></div>
       <div class="g-row"><span class="g-lbl">📉 Bargain Loss</span><span class="g-val orange" id="tcBargain">₹0</span></div>
       <div class="g-row" style="cursor:pointer" onclick="showTodaySoldItems()"><span class="g-lbl">📦 Items Sold</span><span class="g-val" id="tcItems">0</span><span style="font-size:10px;color:var(--text3);margin-left:6px">👆 tap</span></div>
+      <div class="g-row"><span class="g-lbl">💵 Cash / 📱 UPI Today</span><span class="g-val green" id="tcCashUpi">₹0 / ₹0</span></div>
+      <div class="g-row" style="cursor:pointer" onclick="goToUdhaar()"><span class="g-lbl">📝 Pending Udhaar</span><span class="g-val orange" id="tcPendingUdhaar">₹0</span><span style="font-size:10px;color:var(--text3);margin-left:6px">👆 tap</span></div>
     </div>
   </div>
 
@@ -240,10 +242,11 @@
 <div class="screen" id="sellScreen">
   <div class="screen-header">
     <button class="back-btn" onclick="switchTab('home')">←</button>
-    <div>
+    <div style="flex:1">
       <div class="sh-title">💰 New Sale</div>
       <div class="sh-sub">Sell to customer</div>
     </div>
+    <span class="order-num-badge" id="sellOrderBadge">Order #1 · Today</span>
   </div>
 
   <div class="cart-section" id="cartSection">
@@ -335,6 +338,18 @@
           <input type="number" class="form-input" id="finalActualAmt"
             placeholder="Enter actual amount" inputmode="numeric" min="0" oninput="calcFinalProfit()">
         </div>
+        <div class="form-group">
+          <div class="form-label">💳 Payment Mode</div>
+          <div class="pay-mode-bar" id="payModeBar">
+            <button type="button" class="pay-mode-btn active" data-mode="cash" onclick="setPaymentMode('cash',this)">💵 Cash</button>
+            <button type="button" class="pay-mode-btn" data-mode="upi" onclick="setPaymentMode('upi',this)">📱 UPI</button>
+            <button type="button" class="pay-mode-btn" data-mode="udhaar" onclick="setPaymentMode('udhaar',this)">📝 Udhaar Given</button>
+          </div>
+        </div>
+        <div class="form-group" id="udhaarCustomerWrap" style="display:none">
+          <div class="form-label">👤 Customer Name / Note <span class="opt">(opt)</span></div>
+          <input type="text" class="form-input" id="udhaarCustomerName" placeholder="e.g. Ramesh Ji · pays Friday">
+        </div>
         <div class="profit-preview" id="profitPreview">
           <div class="pp-row">
             <span class="pp-label">💰 Total Profit</span>
@@ -370,6 +385,9 @@
       <div class="stat-card"><div class="sc-icon">📈</div><div class="sc-label">Profit</div><div class="sc-value green" id="dProfit">₹0</div></div>
       <div class="stat-card"><div class="sc-icon">📉</div><div class="sc-label">Bargain</div><div class="sc-value orange" id="dBargain">₹0</div></div>
       <div class="stat-card" style="cursor:pointer" onclick="showTodaySoldItems()"><div class="sc-icon">📦</div><div class="sc-label">Items Sold 👆</div><div class="sc-value" id="dItems">0</div><div style="font-size:10px;color:var(--text3);margin-top:2px">tap to view</div></div>
+      <div class="stat-card"><div class="sc-icon">💵</div><div class="sc-label">Cash Today</div><div class="sc-value green" id="dCash">₹0</div></div>
+      <div class="stat-card"><div class="sc-icon">📱</div><div class="sc-label">UPI Today</div><div class="sc-value green" id="dUpi">₹0</div></div>
+      <div class="stat-card" style="cursor:pointer;grid-column:span 2" onclick="goToUdhaar()"><div class="sc-icon">📝</div><div class="sc-label">Pending Udhaar 👆</div><div class="sc-value orange" id="dPendingUdhaar">₹0</div><div style="font-size:10px;color:var(--text3);margin-top:2px">tap to collect</div></div>
     </div>
   </div>
 
@@ -420,9 +438,10 @@
     <button class="go-btn" onclick="loadHistory()">Go</button>
   </div>
   <div class="hist-type-bar">
-    <button class="htype-btn active" id="htype-all"   onclick="showHistType('all',this)">All</button>
-    <button class="htype-btn"        id="htype-sales" onclick="showHistType('sales',this)">Sales</button>
-    <button class="htype-btn"        id="htype-buys"  onclick="showHistType('purchases',this)">Purchases</button>
+    <button class="htype-btn active" id="htype-all"    onclick="showHistType('all',this)">All</button>
+    <button class="htype-btn"        id="htype-sales"  onclick="showHistType('sales',this)">Sales</button>
+    <button class="htype-btn"        id="htype-buys"   onclick="showHistType('purchases',this)">Purchases</button>
+    <button class="htype-btn"        id="htype-udhaar" onclick="showHistType('udhaar',this)">Udhaar</button>
   </div>
   <div id="histList" style="padding:12px 0 4px"></div>
 </div>
@@ -496,6 +515,29 @@
     <div style="display:flex;gap:8px">
       <button class="btn btn-outline btn-sm" style="flex:1" onclick="closeEditCart()">Cancel</button>
       <button class="btn btn-green btn-sm" style="flex:1" onclick="saveEditCart()">✅ Update</button>
+    </div>
+  </div>
+</div>
+
+<!-- COLLECT UDHAAR OVERLAY -->
+<div class="edit-cart-overlay" id="collectUdhaarOverlay">
+  <div class="edit-cart-box">
+    <div class="edit-cart-title" id="collectUdhaarTitle">📝 Collect Udhaar</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px" id="collectUdhaarSub"></div>
+    <div class="form-group" style="margin-bottom:10px">
+      <div class="form-label">Payment Method</div>
+      <div class="pay-mode-bar" id="collectMethodBar">
+        <button type="button" class="pay-mode-btn active" data-method="cash" onclick="setCollectMethod('cash',this)">💵 Cash</button>
+        <button type="button" class="pay-mode-btn" data-method="upi" onclick="setCollectMethod('upi',this)">📱 UPI</button>
+      </div>
+    </div>
+    <div class="form-group" style="margin-bottom:14px">
+      <div class="form-label">Amount Collected (₹)</div>
+      <input type="number" class="form-input" id="collectAmtInput" inputmode="numeric" min="1">
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-outline btn-sm" style="flex:1" onclick="closeCollectUdhaar()">Cancel</button>
+      <button class="btn btn-green btn-sm" style="flex:1" onclick="submitCollectUdhaar()">✅ Collect</button>
     </div>
   </div>
 </div>

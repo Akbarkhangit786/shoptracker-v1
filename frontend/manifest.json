@@ -1,6 +1,6 @@
 {
-  "name": "ShopTracker",
-  "short_name": "ShopTracker",
+  "name": "Modern Disposables APP",
+  "short_name": "Modern Disposables",
   "description": "Simple shop management for small retail shops",
   "start_url": "./index.html",
   "display": "standalone",

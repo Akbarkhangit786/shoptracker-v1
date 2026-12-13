@@ -659,3 +659,93 @@ select.form-input { cursor:pointer; }
   gap: 10px;
   margin: 0 16px 16px;
 }
+
+/* ── ORDERS & PAYMENT MODE ── */
+.order-num-badge {
+  background: var(--green-lite);
+  color: var(--green);
+  border: 1px solid rgba(26,107,60,0.2);
+  border-radius: 20px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pay-mode-bar {
+  display: flex;
+  gap: 6px;
+}
+.pay-mode-btn {
+  flex: 1;
+  padding: 9px 6px;
+  border-radius: var(--r-sm);
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text2);
+  font-family: 'Poppins', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.pay-mode-btn.active {
+  background: var(--green-lite);
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 700;
+}
+.order-card {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+.order-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.order-card-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.order-card-sub {
+  font-size: 11px;
+  color: var(--text3);
+  margin-top: 2px;
+}
+.order-card-body {
+  display: none;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  padding: 8px 12px;
+}
+.order-card-body.show {
+  display: block;
+}
+.udhaar-badge {
+  display: inline-block;
+  background: var(--orange-lite);
+  color: var(--orange);
+  border: 1px solid rgba(255,107,53,0.3);
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.collect-btn {
+  background: var(--green);
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-family: 'Poppins', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
